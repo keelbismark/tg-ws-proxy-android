@@ -26,12 +26,13 @@ object NetworkDiagnostics {
         val dynamicDomains = SettingsManager.getDynamicDomains(context)
         val fallbackBase = dynamicDomains.firstOrNull() ?: "noskomnadzor.co.uk"
 
+        val secondBase = dynamicDomains.getOrNull(1) ?: fallbackBase
         val targets = listOf(
             Triple(2, "DC2 (Европа / РФ)", "Личные сообщения, группы, боты") to "kws2.$fallbackBase",
             Triple(4, "DC4 (Европа)", "Медиафайлы, каналы, истории") to "kws4.$fallbackBase",
             Triple(1, "DC1 (США)", "Альтернативные сессии и аккаунты") to "kws1.$fallbackBase",
             Triple(5, "DC5 (Сингапур / Азия)", "Азиатский регион Telegram") to "kws5.$fallbackBase",
-            Triple(0, "Cloudflare Резерв", "Резервный шлюз обхода блокировок") to fallbackBase
+            Triple(0, "Cloudflare Резерв", "Резервный шлюз обхода блокировок") to "kws2.$secondBase"
         )
 
         val deferreds = targets.map { (meta, host) ->

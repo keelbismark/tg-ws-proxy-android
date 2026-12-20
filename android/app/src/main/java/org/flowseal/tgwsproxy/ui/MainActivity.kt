@@ -17,6 +17,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.snackbar.Snackbar
@@ -56,12 +58,30 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applySystemBarInsets()
 
         checkPermissions()
         requestBatteryOptimizationExemption()
         setupListeners()
         observeState()
         updateSettingsSummary()
+    }
+
+    private fun applySystemBarInsets() {
+        val baseLeft = binding.rootLayout.paddingLeft
+        val baseTop = binding.rootLayout.paddingTop
+        val baseRight = binding.rootLayout.paddingRight
+        val baseBottom = binding.rootLayout.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootLayout) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(
+                baseLeft + bars.left,
+                baseTop + bars.top,
+                baseRight + bars.right,
+                baseBottom + bars.bottom
+            )
+            insets
+        }
     }
 
     private fun requestBatteryOptimizationExemption() {
@@ -441,6 +461,13 @@ class MainActivity : AppCompatActivity() {
         val dialog = BottomSheetDialog(this)
         val sheetBinding = BottomSheetSettingsBinding.inflate(layoutInflater)
         dialog.setContentView(sheetBinding.root)
+
+        val actionsBaseBottom = sheetBinding.sheetActions.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(sheetBinding.sheetActions) { view, insets ->
+            val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime())
+            view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, actionsBaseBottom + nav.bottom)
+            insets
+        }
 
         val currentDomain = SettingsManager.getDomain(this)
         sheetBinding.etDomain.setText(currentDomain)

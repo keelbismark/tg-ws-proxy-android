@@ -21,10 +21,11 @@ import (
 
 // Server coordinates listening for client connections, authentication, and routing to Telegram.
 type Server struct {
-	cfg      *config.Config
-	listener net.Listener
-	mu       sync.Mutex
-	closed   bool
+	cfg         *config.Config
+	listener    net.Listener
+	replayCache *faketls.ReplayCache
+	mu          sync.Mutex
+	closed      bool
 }
 
 // NewServer initializes a new proxy server with the provided configuration.
@@ -33,7 +34,8 @@ func NewServer(cfg *config.Config) *Server {
 		cfg = config.DefaultConfig()
 	}
 	return &Server{
-		cfg: cfg,
+		cfg:         cfg,
+		replayCache: faketls.NewReplayCache(1024, time.Duration(faketls.TimestampTolerance*2)*time.Second),
 	}
 }
 
@@ -126,9 +128,13 @@ func (s *Server) handleClient(ctx context.Context, rawConn net.Conn) {
 		copy(clientHello[1:5], hdrRest[:])
 		copy(clientHello[5:], recordBody)
 
-		info, err := faketls.VerifyClientHello(clientHello, s.cfg.SecretBytes)
+		info, err := faketls.VerifyClientHelloWithReplay(clientHello, s.cfg.SecretBytes, s.replayCache)
 		if err != nil {
-			logFakeTLSFailure()
+			if errors.Is(err, faketls.ErrReplayDetected) {
+				logFakeTLSReplay()
+			} else {
+				logFakeTLSFailure()
+			}
 			redirect := fmt.Sprintf("HTTP/1.1 301 Moved Permanently\r\nLocation: https://%s/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", s.cfg.FakeTLSDomain)
 			_, _ = rawConn.Write([]byte(redirect))
 			return
@@ -223,7 +229,11 @@ func (s *Server) handleClient(ctx context.Context, rawConn net.Conn) {
 
 	// Fallback to Cloudflare Worker if direct and CF pool are unavailable
 	if s.cfg.FallbackCF && len(s.cfg.CFWorkerDomains) > 0 {
-		defaultIP := proto.DCDefaultIPs[dcID]
+		defaultIP, hasDCIP := proto.DCDefaultIPs[dcID]
+		if !hasDCIP {
+			logUnreachable(dcID, kind, lastErr)
+			return
+		}
 		workerTimeout := 4 * time.Second
 		if s.cfg.Timeout < workerTimeout {
 			workerTimeout = s.cfg.Timeout
@@ -283,6 +293,21 @@ func logFakeTLSFailure() {
 	if now.Sub(lastFakeTLSLog) >= 5*time.Second {
 		lastFakeTLSLog = now
 		log.Printf("[Proxy] Fake TLS verify failed: secret mismatch -> redirecting")
+	}
+}
+
+var (
+	replayLogMu   sync.Mutex
+	lastReplayLog time.Time
+)
+
+func logFakeTLSReplay() {
+	replayLogMu.Lock()
+	defer replayLogMu.Unlock()
+	now := time.Now()
+	if now.Sub(lastReplayLog) >= 5*time.Second {
+		lastReplayLog = now
+		log.Printf("[Proxy] Fake TLS replay detected -> redirecting")
 	}
 }
 
@@ -444,7 +469,9 @@ func (s *Server) dialFastUpstream(parentCtx context.Context, dcID int, isMedia b
 				}
 				cancelsMu.Unlock()
 
-				globalBalancer.RecordSuccess(dcID, res.domain)
+				if prev, switched := globalBalancer.RecordSuccess(dcID, res.domain); switched {
+					log.Printf("[Proxy] Failover DC%d: %s -> %s", dcID, prev, res.domain)
+				}
 
 				// Deterministic background drain for excess connections
 				go func(winnerIndex int) {
@@ -476,9 +503,7 @@ func (s *Server) dialFastUpstream(parentCtx context.Context, dcID int, isMedia b
 			}
 
 			lastErr = res.err
-			if IsDirectDomain(res.domain) {
-				globalBalancer.RecordDirectFailure(dcID)
-			}
+			globalBalancer.RecordFailure(dcID, res.domain)
 
 			// If candidate failed early, trigger next candidate immediately
 			if candidateIdx < len(domains) {

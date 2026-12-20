@@ -28,10 +28,11 @@ const (
 )
 
 var (
-	ErrInvalidTLSHeader   = errors.New("invalid TLS header")
-	ErrFakeTLSVerifyFail  = errors.New("fake TLS verification failed")
-	ErrTimestampExpired   = errors.New("fake TLS timestamp expired or skewed")
-	ErrIncompleteRecord   = errors.New("incomplete TLS record")
+	ErrInvalidTLSHeader  = errors.New("invalid TLS header")
+	ErrFakeTLSVerifyFail = errors.New("fake TLS verification failed")
+	ErrTimestampExpired  = errors.New("fake TLS timestamp expired or skewed")
+	ErrIncompleteRecord  = errors.New("incomplete TLS record")
+	ErrReplayDetected    = errors.New("fake TLS ClientHello replay detected")
 
 	ccsFrame = []byte{0x14, 0x03, 0x03, 0x00, 0x01, 0x01}
 
@@ -68,6 +69,86 @@ type ClientHelloInfo struct {
 	ClientRandom []byte
 	SessionID    []byte
 	Timestamp    int64
+}
+
+// ReplayCache tracks recently accepted Fake TLS ClientRandom values to reject replay probing.
+type ReplayCache struct {
+	mu         sync.Mutex
+	entries    map[[ClientRandomLen]byte]time.Time
+	maxEntries int
+	ttl        time.Duration
+	nowFn      func() time.Time
+}
+
+// NewReplayCache creates a bounded TTL replay cache for Fake TLS handshakes.
+func NewReplayCache(maxEntries int, ttl time.Duration) *ReplayCache {
+	if maxEntries <= 0 {
+		maxEntries = 1024
+	}
+	if ttl <= 0 {
+		ttl = time.Duration(TimestampTolerance*2) * time.Second
+	}
+	return &ReplayCache{
+		entries:    make(map[[ClientRandomLen]byte]time.Time),
+		maxEntries: maxEntries,
+		ttl:        ttl,
+		nowFn:      time.Now,
+	}
+}
+
+// CheckAndStore returns true if clientRandom was already seen within TTL; otherwise stores it.
+func (rc *ReplayCache) CheckAndStore(clientRandom []byte) bool {
+	if rc == nil || len(clientRandom) != ClientRandomLen {
+		return false
+	}
+	var key [ClientRandomLen]byte
+	copy(key[:], clientRandom)
+
+	now := rc.nowFn()
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+
+	if exp, exists := rc.entries[key]; exists && now.Before(exp) {
+		return true
+	}
+
+	if len(rc.entries) >= rc.maxEntries {
+		for k, exp := range rc.entries {
+			if !now.Before(exp) {
+				delete(rc.entries, k)
+			}
+		}
+		if len(rc.entries) >= rc.maxEntries {
+			var oldestKey [ClientRandomLen]byte
+			var oldestExp time.Time
+			first := true
+			for k, exp := range rc.entries {
+				if first || exp.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = exp
+					first = false
+				}
+			}
+			if !first {
+				delete(rc.entries, oldestKey)
+			}
+		}
+	}
+
+	rc.entries[key] = now.Add(rc.ttl)
+	return false
+}
+
+// VerifyClientHelloWithReplay verifies the ClientHello and rejects replayed ClientRandom values.
+func VerifyClientHelloWithReplay(data, secret []byte, cache *ReplayCache) (*ClientHelloInfo, error) {
+	info, err := VerifyClientHello(data, secret)
+	if err != nil {
+		return nil, err
+	}
+	if cache != nil && cache.CheckAndStore(info.ClientRandom) {
+		return nil, ErrReplayDetected
+	}
+	return info, nil
 }
 
 // VerifyClientHello validates a ClientHello against the MTProto secret.

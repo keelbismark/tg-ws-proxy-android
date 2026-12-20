@@ -7,10 +7,12 @@ import android.util.Log
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
 
 class NativeProxyRunner(private val context: Context) {
 
     @Volatile private var process: Process? = null
+    private val lifecycleLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var logListener: ((String) -> Unit)? = null
     private var exitListener: (() -> Unit)? = null
@@ -18,6 +20,8 @@ class NativeProxyRunner(private val context: Context) {
     companion object {
         private const val TAG = "NativeProxyRunner"
         private const val LIB_NAME = "libtgproxy.so"
+        private const val STOP_TIMEOUT_MS = 2500L
+        private const val FORCE_STOP_TIMEOUT_MS = 1000L
     }
 
     fun setLogListener(listener: ((String) -> Unit)?) {
@@ -35,7 +39,7 @@ class NativeProxyRunner(private val context: Context) {
         cfWorker: String = "",
         cfDomains: String = "",
         disableFakeTls: Boolean = false
-    ): Boolean {
+    ): Boolean = synchronized(lifecycleLock) {
         if (isActive()) {
             Log.w(TAG, "Proxy is already running")
             return true
@@ -125,15 +129,26 @@ class NativeProxyRunner(private val context: Context) {
     }
 
     fun stop() {
-        val stoppedProcess = process ?: return
-        process = null
+        val stoppedProcess = synchronized(lifecycleLock) {
+            val current = process ?: return
+            process = null
+            current
+        }
 
         Log.i(TAG, "Stopping native proxy process")
         logListener?.invoke("Остановка ядра...")
 
         try {
             stoppedProcess.destroy()
-            stoppedProcess.waitFor()
+            val exited = stoppedProcess.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            if (!exited) {
+                Log.w(TAG, "Graceful stop timed out after ${STOP_TIMEOUT_MS}ms, forcing termination")
+                stoppedProcess.destroyForcibly()
+                stoppedProcess.waitFor(FORCE_STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            stoppedProcess.destroyForcibly()
         } catch (e: Exception) {
             Log.e(TAG, "Error waiting for process destruction", e)
         }

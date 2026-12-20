@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -121,7 +125,8 @@ func TestReadFrameRejectsOversizedLengths(t *testing.T) {
 	}
 }
 
-func TestConnectAllowsInsecureTLS(t *testing.T) {
+func newTestTLSWSServer(t *testing.T) (*httptest.Server, string, int) {
+	t.Helper()
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Upgrade", "websocket")
 		w.Header().Set("Connection", "Upgrade")
@@ -130,7 +135,7 @@ func TestConnectAllowsInsecureTLS(t *testing.T) {
 	}))
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.StartTLS()
-	defer server.Close()
+	t.Cleanup(server.Close)
 	host, portString, err := net.SplitHostPort(server.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -139,11 +144,62 @@ func TestConnectAllowsInsecureTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := Connect(DialOptions{Host: host, Port: port, Domain: "example.com", Secure: true, Timeout: time.Second})
+	return server, host, port
+}
+
+func TestConnectRejectsUntrustedTLS(t *testing.T) {
+	_, host, port := newTestTLSWSServer(t)
+	client, err := Connect(DialOptions{
+		Host:    host,
+		Port:    port,
+		Domain:  "example.com",
+		Secure:  true,
+		Timeout: time.Second,
+		RootCAs: x509.NewCertPool(),
+	})
+	if err == nil {
+		client.Close()
+		t.Fatal("expected untrusted self-signed TLS certificate to be rejected")
+	}
+	if !strings.Contains(err.Error(), "tls handshake failed") {
+		t.Fatalf("expected tls handshake failure, got: %v", err)
+	}
+}
+
+func TestConnectAcceptsTrustedTLS(t *testing.T) {
+	server, host, port := newTestTLSWSServer(t)
+	pool := x509.NewCertPool()
+	pool.AddCert(server.Certificate())
+	client, err := Connect(DialOptions{
+		Host:    host,
+		Port:    port,
+		Domain:  "127.0.0.1",
+		SNI:     "127.0.0.1",
+		Secure:  true,
+		Timeout: time.Second,
+		RootCAs: pool,
+	})
 	if err != nil {
-		t.Fatalf("expected insecure TLS to succeed for Android proxy resilience, got: %v", err)
+		t.Fatalf("expected trusted TLS handshake to succeed, got: %v", err)
 	}
 	defer client.Close()
+}
+
+func TestLoadSystemRootCAsFromDirectory(t *testing.T) {
+	server, _, _ := newTestTLSWSServer(t)
+	dir := t.TempDir()
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	certPath := filepath.Join(dir, "test-root.0")
+	if err := os.WriteFile(certPath, pemBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pool, count := loadSystemRootCAsFrom([]string{dir})
+	if count != 1 {
+		t.Fatalf("expected 1 appended cert, got %d", count)
+	}
+	if pool == nil {
+		t.Fatal("expected non-nil cert pool")
+	}
 }
 
 func TestTLSRejectsMissingServerName(t *testing.T) {

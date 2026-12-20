@@ -46,11 +46,13 @@ class TgWsProxyService : Service() {
 
         const val ACTION_START = "org.flowseal.tgwsproxy.START"
         const val ACTION_STOP = "org.flowseal.tgwsproxy.STOP"
+        const val ACTION_RESTART = "org.flowseal.tgwsproxy.RESTART"
 
         const val EXTRA_PORT = "EXTRA_PORT"
         const val EXTRA_SECRET = "EXTRA_SECRET"
         const val EXTRA_DOMAIN = "EXTRA_DOMAIN"
         const val EXTRA_CF_WORKER = "EXTRA_CF_WORKER"
+        const val EXTRA_DISABLE_FAKETLS = "EXTRA_DISABLE_FAKETLS"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning = _isRunning.asStateFlow()
@@ -69,6 +71,8 @@ class TgWsProxyService : Service() {
         var currentPort: Int = 1443
         var currentSecret: String = ""
         var currentDomain: String = ""
+        var currentCfWorker: String = ""
+        var currentDisableFakeTls: Boolean = false
     }
 
     private var isStoppingExplicitly = false
@@ -79,8 +83,9 @@ class TgWsProxyService : Service() {
     private var lastStatsLogTime = 0L
     private var lastLoggedUpMb = 0.0
     private var lastLoggedDownMb = 0.0
+    private var restartJob: kotlinx.coroutines.Job? = null
     private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.SupervisorJob())
-    private val timeFormat = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+    private val timeFormat = ThreadLocal.withInitial { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()) }
 
     override fun onCreate() {
         super.onCreate()
@@ -103,7 +108,14 @@ class TgWsProxyService : Service() {
                             val dynamicDomains = SettingsManager.getDynamicDomains(this@TgWsProxyService).joinToString(",")
                             val fallbackEnabled = SettingsManager.isCloudflareFallback(this@TgWsProxyService)
                             val effectiveDomains = if (fallbackEnabled) dynamicDomains else ""
-                            runner.start(currentPort, currentSecret, currentDomain, cfDomains = effectiveDomains)
+                            runner.start(
+                                port = currentPort,
+                                secret = currentSecret,
+                                domain = currentDomain,
+                                cfWorker = currentCfWorker,
+                                cfDomains = effectiveDomains,
+                                disableFakeTls = currentDisableFakeTls
+                            )
                         }
                     }
                     return@setExitListener
@@ -133,7 +145,7 @@ class TgWsProxyService : Service() {
                     lastStatsLogTime = now
                     lastLoggedUpMb = upMb
                     lastLoggedDownMb = downMb
-                    val timeStr = timeFormat.format(java.util.Date(now))
+                    val timeStr = timeFormat.get()?.format(java.util.Date(now)) ?: "--:--:--"
                     _logFlow.tryEmit("[$timeStr] [Статус] Трафик: ↑ %.2f MB, ↓ %.2f MB (активно соединений: %d)".format(upMb, downMb, active))
                 }
                 return@setLogListener // Suppress raw [Stats] noise
@@ -161,11 +173,39 @@ class TgWsProxyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                restartJob?.cancel()
                 stopProxy()
                 stopSelf()
             }
+            ACTION_RESTART -> {
+                val port = intent.getIntExtra(EXTRA_PORT, SettingsManager.getPort(this))
+                val secret = intent.getStringExtra(EXTRA_SECRET) ?: SettingsManager.getSecret(this)
+                val domain = intent.getStringExtra(EXTRA_DOMAIN) ?: SettingsManager.getDomain(this)
+                val cfWorker = intent.getStringExtra(EXTRA_CF_WORKER) ?: currentCfWorker
+                val disableFakeTls = intent.getBooleanExtra(EXTRA_DISABLE_FAKETLS, currentDisableFakeTls)
+
+                currentPort = port
+                currentSecret = secret
+                currentDomain = domain
+                currentCfWorker = cfWorker
+                currentDisableFakeTls = disableFakeTls
+
+                restartJob?.cancel()
+                restartJob = serviceScope.launch {
+                    isStoppingExplicitly = true
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runner.stop()
+                    }
+                    releaseLocks()
+                    LogFormatter.reset()
+                    _isRunning.value = false
+                    _statsFlow.value = ProxyStats()
+                    startProxy(port, secret, domain, cfWorker, disableFakeTls)
+                }
+            }
             ACTION_START, null -> {
                 if (runner.isActive()) return START_STICKY
+                restartJob?.cancel()
                 stopProxy()
 
                 val port = intent?.getIntExtra(EXTRA_PORT, 1443) ?: SettingsManager.getPort(this)
@@ -174,18 +214,27 @@ class TgWsProxyService : Service() {
                 val domain = if (intent == null) SettingsManager.getDomain(this)
                     else intent.getStringExtra(EXTRA_DOMAIN) ?: "google.com"
                 val cfWorker = intent?.getStringExtra(EXTRA_CF_WORKER) ?: ""
+                val disableFakeTls = intent?.getBooleanExtra(EXTRA_DISABLE_FAKETLS, false) ?: false
 
                 currentPort = port
                 currentSecret = secret
                 currentDomain = domain
+                currentCfWorker = cfWorker
+                currentDisableFakeTls = disableFakeTls
 
-                startProxy(port, secret, domain, cfWorker)
+                startProxy(port, secret, domain, cfWorker, disableFakeTls)
             }
         }
         return START_STICKY
     }
 
-    private fun startProxy(port: Int, secret: String, domain: String, cfWorker: String) {
+    private fun startProxy(
+        port: Int,
+        secret: String,
+        domain: String,
+        cfWorker: String,
+        disableFakeTls: Boolean = false
+    ) {
         try {
             LogFormatter.reset()
             isStoppingExplicitly = false
@@ -206,7 +255,7 @@ class TgWsProxyService : Service() {
             val fallbackEnabled = SettingsManager.isCloudflareFallback(this)
             val effectiveDomains = if (fallbackEnabled) dynamicDomains else ""
 
-            if (runner.start(port, secret, domain, cfWorker, cfDomains = effectiveDomains)) {
+            if (runner.start(port, secret, domain, cfWorker, cfDomains = effectiveDomains, disableFakeTls = disableFakeTls)) {
                 _isRunning.value = true
                 checkAndUpdateDomainsInBackground()
                 return
@@ -280,7 +329,7 @@ class TgWsProxyService : Service() {
         )
 
         // Connect Intent
-        val tgUri = Uri.parse("tg://proxy?server=127.0.0.1&port=$port&secret=$currentSecret")
+        val tgUri = Uri.parse(SettingsManager.buildTelegramProxyUri(port, currentSecret))
         val connectIntent = Intent(Intent.ACTION_VIEW, tgUri).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
@@ -295,11 +344,10 @@ class TgWsProxyService : Service() {
         val contentText = if (hasTraffic) {
             String.format(
                 java.util.Locale.getDefault(),
-                "↑ %.2f MB   ↓ %.2f MB  •  %d %s",
+                "↑ %.2f MB   ↓ %.2f MB  •  %d соед.",
                 currentStats.upMb,
                 currentStats.downMb,
-                currentStats.active,
-                if (currentStats.active == 1) "соед." else "соед."
+                currentStats.active
             )
         } else {
             "Ожидание трафика • 127.0.0.1:$port"

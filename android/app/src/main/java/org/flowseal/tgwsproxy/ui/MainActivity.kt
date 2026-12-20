@@ -25,12 +25,23 @@ import org.flowseal.tgwsproxy.R
 import org.flowseal.tgwsproxy.databinding.ActivityMainBinding
 import org.flowseal.tgwsproxy.databinding.BottomSheetSettingsBinding
 import org.flowseal.tgwsproxy.service.TgWsProxyService
+import org.flowseal.tgwsproxy.util.DcPingResult
+import org.flowseal.tgwsproxy.util.NetworkDiagnostics
 import org.flowseal.tgwsproxy.util.SettingsManager
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private val logBuffer = StringBuilder()
+    private val dcResultsById = mutableMapOf<Int, DcPingResult>()
+    private var logsFlushScheduled = false
+    private val flushLogsRunnable = Runnable {
+        logsFlushScheduled = false
+        binding.tvLogs.text = logBuffer.toString()
+        binding.scrollLogs.post {
+            binding.scrollLogs.fullScroll(android.view.View.FOCUS_DOWN)
+        }
+    }
 
     private val requestNotificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -167,32 +178,59 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnClearLogs.setOnClickListener {
             logBuffer.clear()
+            binding.tvLogs.removeCallbacks(flushLogsRunnable)
+            logsFlushScheduled = false
             val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
-            binding.tvLogs.text = "[$time] ℹ️ Журнал очищен.\n"
+            binding.tvLogs.text = "[$time] [Инфо] Журнал очищен.\n"
         }
 
         binding.btnCheckPing.setOnClickListener {
             runGatewayDiagnostics()
         }
+
+        binding.rowDc2.setOnClickListener { showDiagnosticDetail(2) }
+        binding.rowDc4.setOnClickListener { showDiagnosticDetail(4) }
+        binding.rowDc1.setOnClickListener { showDiagnosticDetail(1) }
+        binding.rowDc5.setOnClickListener { showDiagnosticDetail(5) }
+        binding.rowCf.setOnClickListener { showDiagnosticDetail(0) }
+    }
+
+    private fun showDiagnosticDetail(dcId: Int) {
+        val result = dcResultsById[dcId] ?: run {
+            Toast.makeText(this, "Нажмите «Проверить», чтобы получить детали по шлюзу", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val status = if (result.rttMs != null) {
+            "${result.rttMs} мс"
+        } else {
+            result.error ?: "Недоступен"
+        }
+        Snackbar.make(binding.root, "${result.title}: ${result.host} — $status", Snackbar.LENGTH_LONG).show()
     }
 
     private fun runGatewayDiagnostics() {
         updateUiRunningState(TgWsProxyService.isRunning.value)
         binding.btnCheckPing.isEnabled = false
+        dcResultsById.clear()
         binding.tvDc2Ping.text = "..."
         binding.tvDc4Ping.text = "..."
         binding.tvDc1Ping.text = "..."
+        binding.tvDc5Ping.text = "..."
         binding.tvCfPing.text = "..."
 
         val inactiveColor = ContextCompat.getColor(this, R.color.text_secondary)
         binding.tvDc2Ping.setTextColor(inactiveColor)
         binding.tvDc4Ping.setTextColor(inactiveColor)
         binding.tvDc1Ping.setTextColor(inactiveColor)
+        binding.tvDc5Ping.setTextColor(inactiveColor)
         binding.tvCfPing.setTextColor(inactiveColor)
 
         lifecycleScope.launch {
-            val results = org.flowseal.tgwsproxy.util.NetworkDiagnostics.runDiagnostics(this@MainActivity)
+            val results = NetworkDiagnostics.runDiagnostics(this@MainActivity)
+            var okCount = 0
             results.forEach { res ->
+                dcResultsById[res.dcId] = res
+                if (res.rttMs != null) okCount++
                 val text = if (res.rttMs != null) "${res.rttMs} мс" else "Ошибка"
                 val color = when {
                     res.rttMs == null -> android.graphics.Color.parseColor("#E53935")
@@ -216,6 +254,11 @@ class MainActivity : AppCompatActivity() {
                         binding.tvDc1Ping.setTextColor(color)
                         binding.dotDc1.setBackgroundColor(color)
                     }
+                    5 -> {
+                        binding.tvDc5Ping.text = text
+                        binding.tvDc5Ping.setTextColor(color)
+                        binding.dotDc5.setBackgroundColor(color)
+                    }
                     0 -> {
                         binding.tvCfPing.text = text
                         binding.tvCfPing.setTextColor(color)
@@ -223,6 +266,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            binding.tvDiagnosticHint.text = "Доступно шлюзов: $okCount/${results.size}. Нажмите на строку, чтобы увидеть хост и причину ошибки."
             binding.btnCheckPing.isEnabled = true
         }
     }
@@ -253,6 +297,25 @@ class MainActivity : AppCompatActivity() {
         startService(intent)
     }
 
+    private fun restartProxyService() {
+        val port = SettingsManager.getPort(this)
+        val secret = SettingsManager.getSecret(this)
+        val domain = SettingsManager.getDomain(this)
+
+        val intent = Intent(this, TgWsProxyService::class.java).apply {
+            action = TgWsProxyService.ACTION_RESTART
+            putExtra(TgWsProxyService.EXTRA_PORT, port)
+            putExtra(TgWsProxyService.EXTRA_SECRET, secret)
+            putExtra(TgWsProxyService.EXTRA_DOMAIN, domain)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+
     private fun connectToTelegram() {
         val port = SettingsManager.getPort(this)
         val secret = SettingsManager.getSecret(this)
@@ -261,7 +324,7 @@ class MainActivity : AppCompatActivity() {
             startProxyService()
         }
 
-        val uri = Uri.parse("tg://proxy?server=127.0.0.1&port=$port&secret=$secret")
+        val uri = Uri.parse(SettingsManager.buildTelegramProxyUri(port, secret))
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
@@ -298,9 +361,9 @@ class MainActivity : AppCompatActivity() {
                 if (logBuffer.length > 40000) {
                     logBuffer.delete(0, 10000)
                 }
-                binding.tvLogs.text = logBuffer.toString()
-                binding.scrollLogs.post {
-                    binding.scrollLogs.fullScroll(android.view.View.FOCUS_DOWN)
+                if (!logsFlushScheduled) {
+                    logsFlushScheduled = true
+                    binding.tvLogs.postDelayed(flushLogsRunnable, 120L)
                 }
             }
         }
@@ -393,8 +456,7 @@ class MainActivity : AppCompatActivity() {
                     updateDomainsLabel()
                     Toast.makeText(this@MainActivity, "Зеркала обновлены ($count доменов)", Toast.LENGTH_SHORT).show()
                     if (TgWsProxyService.isRunning.value) {
-                        stopProxyService()
-                        binding.root.postDelayed({ startProxyService() }, 300)
+                        restartProxyService()
                     }
                 }.onFailure { err ->
                     sheetBinding.tvDynamicDomainsStatus.text = "Ошибка: ${err.message}"
@@ -443,6 +505,9 @@ class MainActivity : AppCompatActivity() {
 
         sheetBinding.btnResetDefaults.setOnClickListener {
             SettingsManager.resetToDefaults(this)
+            sheetBinding.tilDomain.error = null
+            sheetBinding.tilSecret.error = null
+            sheetBinding.tilPort.error = null
             sheetBinding.etDomain.setText(SettingsManager.DEFAULT_DOMAIN)
             sheetBinding.etSecret.setText(SettingsManager.getSecret(this))
             sheetBinding.etPort.setText(SettingsManager.DEFAULT_PORT.toString())
@@ -454,11 +519,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         sheetBinding.btnSaveSettings.setOnClickListener {
-            val port = sheetBinding.etPort.text.toString().toIntOrNull() ?: 1443
-            val domain = sheetBinding.etDomain.text.toString().trim().ifBlank { "google.com" }
-            var secret = sheetBinding.etSecret.text.toString().trim()
-            if (secret.isBlank()) {
+            sheetBinding.tilDomain.error = null
+            sheetBinding.tilSecret.error = null
+            sheetBinding.tilPort.error = null
+
+            val portRaw = sheetBinding.etPort.text.toString()
+            val port = SettingsManager.parsePort(portRaw)
+            val domain = sheetBinding.etDomain.text.toString().trim().lowercase()
+            var secret = sheetBinding.etSecret.text.toString().trim().lowercase()
+
+            var hasError = false
+            if (!SettingsManager.isValidDomain(domain)) {
+                sheetBinding.tilDomain.error = "Введите корректный домен (например, google.com)"
+                hasError = true
+            }
+            if (secret.isEmpty() && !hasError) {
                 secret = SettingsManager.generateSecretForDomain(domain)
+            } else if (secret.isNotEmpty() && !SettingsManager.isValidSecret(secret)) {
+                sheetBinding.tilSecret.error = "Неверный формат: 32 hex, dd+32 hex или ee+32 hex+домен"
+                hasError = true
+            }
+            if (port == null) {
+                sheetBinding.tilPort.error = "Порт должен быть в диапазоне 1–65535"
+                hasError = true
+            }
+            if (hasError || port == null) {
+                return@setOnClickListener
             }
 
             SettingsManager.setPort(this, port)
@@ -470,8 +556,7 @@ class MainActivity : AppCompatActivity() {
             updateSettingsSummary()
 
             if (TgWsProxyService.isRunning.value) {
-                stopProxyService()
-                binding.root.postDelayed({ startProxyService() }, 300)
+                restartProxyService()
             }
 
             dialog.dismiss()
@@ -481,5 +566,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
+    }
+
+    override fun onDestroy() {
+        binding.tvLogs.removeCallbacks(flushLogsRunnable)
+        super.onDestroy()
     }
 }

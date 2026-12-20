@@ -5,8 +5,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
+import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 data class DcPingResult(
     val dcId: Int,
@@ -33,14 +36,14 @@ object NetworkDiagnostics {
 
         val deferreds = targets.map { (meta, host) ->
             async {
-                val rtt = measureTcpRtt(host, 443, 3000)
+                val (rtt, err) = measureTcpRtt(host, 443, 3000)
                 DcPingResult(
                     dcId = meta.first,
                     title = meta.second,
                     subtitle = meta.third,
                     host = host,
                     rttMs = rtt,
-                    error = if (rtt == null) "Таймаут или блокировка" else null
+                    error = err
                 )
             }
         }
@@ -48,18 +51,24 @@ object NetworkDiagnostics {
         deferreds.awaitAll()
     }
 
-    private fun measureTcpRtt(host: String, port: Int, timeoutMs: Int): Long? {
+    private fun measureTcpRtt(host: String, port: Int, timeoutMs: Int): Pair<Long?, String?> {
         return try {
             val start = System.currentTimeMillis()
             Socket().use { socket ->
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
             }
-            System.currentTimeMillis() - start
-        } catch (_: java.io.IOException) {
-            null
+            (System.currentTimeMillis() - start) to null
+        } catch (_: SocketTimeoutException) {
+            null to "Таймаут (${timeoutMs} мс)"
+        } catch (_: UnknownHostException) {
+            null to "Ошибка DNS"
+        } catch (_: ConnectException) {
+            null to "Соединение отклонено"
+        } catch (e: java.io.IOException) {
+            null to (e.message?.take(64) ?: "Ошибка сети")
         } catch (_: SecurityException) {
-            null
+            null to "Доступ к сети ограничен"
         }
     }
 }

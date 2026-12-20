@@ -19,12 +19,16 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
+
+      - name: Vet Core
+        working-directory: core
+        run: go vet ./...
 
       - name: Run Core Tests
         working-directory: core
-        run: go test -v ./...
+        run: go test -v -race ./...
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -36,12 +40,24 @@ jobs:
       - name: Make Gradlew executable
         run: chmod +x android/gradlew
 
+      - name: Run Android Unit Tests
+        working-directory: android
+        run: ./gradlew testDebugUnitTest --stacktrace
+
       - name: Build Release APK
         working-directory: android
         run: ./gradlew assembleRelease --stacktrace
 
+      - name: Generate SHA256 Checksums
+        working-directory: android/app/build/outputs/apk/release
+        run: |
+          sha256sum tg-ws-proxy-*.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: android/app/build/outputs/apk/release/tg-ws-proxy-*.apk
+          files: |
+            android/app/build/outputs/apk/release/tg-ws-proxy-*.apk
+            android/app/build/outputs/apk/release/SHA256SUMS.txt
           generate_release_notes: true

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"os"
@@ -16,9 +17,13 @@ import (
 	"tg-ws-proxy-core/pkg/proto"
 	"tg-ws-proxy-core/pkg/proxy"
 	"tg-ws-proxy-core/pkg/relay"
+	"tg-ws-proxy-core/pkg/ws"
 )
 
+const coreVersion = "1.2.0"
+
 func main() {
+	versionFlag := flag.Bool("version", false, "Print version and exit")
 	listenFlag := flag.String("listen", "127.0.0.1:1443", "Address to listen on (e.g. 127.0.0.1:1443)")
 	secretFlag := flag.String("secret", "eed41d8cd98f00b204e9800998ecf8427e676f6f676c652e636f6d", "Proxy secret (plain hex or ee<secret><domain>)")
 	domainFlag := flag.String("domain", "google.com", "Masking domain for Fake TLS")
@@ -28,6 +33,15 @@ func main() {
 	statsIntervalFlag := flag.Int("stats-interval", 15, "Seconds between stats logs (0 to disable)")
 
 	flag.Parse()
+
+	if *versionFlag {
+		fmt.Printf("tg-ws-proxy-core v%s\n", coreVersion)
+		return
+	}
+
+	if caCount := ws.RootCACount(); caCount > 0 {
+		log.Printf("[Proxy] Loaded %d system CA certificates", caCount)
+	}
 
 	if *cfDomainsFlag != "" {
 		var list []string

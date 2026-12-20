@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +60,64 @@ type DialOptions struct {
 	Secure     bool
 	Timeout    time.Duration
 	BufferSize int
+	RootCAs    *x509.CertPool
+}
+
+var (
+	rootCAsOnce sync.Once
+	rootCAsPool *x509.CertPool
+	rootCACount int
+)
+
+var androidCertDirs = []string{
+	"/apex/com.android.conscrypt/cacerts",
+	"/system/etc/security/cacerts",
+}
+
+func loadSystemRootCAsFrom(dirs []string) (*x509.CertPool, int) {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+
+	appended := 0
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil || info.Size() <= 0 || info.Size() > 1024*1024 {
+				continue
+			}
+			pemBytes, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+			if err != nil {
+				continue
+			}
+			if pool.AppendCertsFromPEM(pemBytes) {
+				appended++
+			}
+		}
+	}
+	return pool, appended
+}
+
+// SystemRootCAs returns the cached root CA pool enriched with Android system cert stores.
+func SystemRootCAs() *x509.CertPool {
+	rootCAsOnce.Do(func() {
+		rootCAsPool, rootCACount = loadSystemRootCAsFrom(androidCertDirs)
+	})
+	return rootCAsPool
+}
+
+// RootCACount returns the number of certificate files appended from Android system stores.
+func RootCACount() int {
+	_ = SystemRootCAs()
+	return rootCACount
 }
 
 type dnsCacheEntry struct {
@@ -119,33 +180,48 @@ func resolveHostFast(ctx context.Context, host string) ([]net.IP, error) {
 		return entry.ips, nil
 	}
 
-	var lastErr error
-	for _, srv := range dnsServers {
-		srvAddr := srv
-		resolver := &net.Resolver{
-			PreferGo: true,
-			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "udp", srvAddr)
-			},
-		}
-
-		subCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		ips, err := resolver.LookupIP(subCtx, "ip4", host)
-		cancel()
-
-		if err == nil && len(ips) > 0 {
-			storeDNSCache(host, ips)
-			return ips, nil
-		}
-		lastErr = err
+	type lookupResult struct {
+		ips []net.IP
+		err error
 	}
 
-	systemResolver := net.DefaultResolver
-	ips, err := systemResolver.LookupIP(ctx, "ip4", host)
-	if err == nil && len(ips) > 0 {
-		storeDNSCache(host, ips)
-		return ips, nil
+	raceCtx, cancelRace := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancelRace()
+
+	totalResolvers := len(dnsServers) + 1
+	results := make(chan lookupResult, totalResolvers)
+
+	go func() {
+		ips, err := net.DefaultResolver.LookupIP(raceCtx, "ip", host)
+		results <- lookupResult{ips: ips, err: err}
+	}()
+
+	for _, srv := range dnsServers {
+		srvAddr := srv
+		go func() {
+			resolver := &net.Resolver{
+				PreferGo: true,
+				Dial: func(dCtx context.Context, network, address string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(dCtx, "udp", srvAddr)
+				},
+			}
+			ips, err := resolver.LookupIP(raceCtx, "ip", host)
+			results <- lookupResult{ips: ips, err: err}
+		}()
+	}
+
+	var lastErr error
+	for i := 0; i < totalResolvers; i++ {
+		res := <-results
+		if res.err == nil && len(res.ips) > 0 {
+			cancelRace()
+			storeDNSCache(host, res.ips)
+			return res.ips, nil
+		}
+		if res.err != nil {
+			lastErr = res.err
+		}
 	}
 
 	if lastErr != nil {
@@ -218,10 +294,14 @@ func Connect(opts DialOptions) (*RawWebSocket, error) {
 	}
 
 	if opts.Secure {
+		rootCAs := opts.RootCAs
+		if rootCAs == nil {
+			rootCAs = SystemRootCAs()
+		}
 		tlsConfig := &tls.Config{
-			ServerName:         sni,
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: true, // Necessary on Android where system root CA certs are in /apex/... or restricted
+			ServerName: sni,
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    rootCAs,
 		}
 		tlsConn := tls.Client(rawConn, tlsConfig)
 		err := tlsConn.HandshakeContext(ctx)

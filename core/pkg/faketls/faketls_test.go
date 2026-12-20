@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -224,5 +225,40 @@ func TestFakeTLSConn_FullDuplex(t *testing.T) {
 		case <-timeout:
 			t.Fatal("deadlock detected: Read and Write on same FakeTLSConn blocked each other")
 		}
+	}
+}
+
+func TestReplayCache_RejectsDuplicateExpiresAndBounds(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	ch := generateSimulatedClientHello(secret, time.Now())
+
+	now := time.Unix(1700000000, 0)
+	cache := NewReplayCache(2, 60*time.Second)
+	cache.nowFn = func() time.Time { return now }
+
+	if _, err := VerifyClientHelloWithReplay(ch, secret, cache); err != nil {
+		t.Fatalf("expected first ClientHello to pass, got %v", err)
+	}
+	if _, err := VerifyClientHelloWithReplay(ch, secret, cache); !errors.Is(err, ErrReplayDetected) {
+		t.Fatalf("expected ErrReplayDetected on duplicate ClientHello, got %v", err)
+	}
+
+	// Fill past maxEntries and verify bounded eviction
+	ch2 := generateSimulatedClientHello(secret, time.Now())
+	ch3 := generateSimulatedClientHello(secret, time.Now())
+	if _, err := VerifyClientHelloWithReplay(ch2, secret, cache); err != nil {
+		t.Fatalf("expected second ClientHello to pass, got %v", err)
+	}
+	if _, err := VerifyClientHelloWithReplay(ch3, secret, cache); err != nil {
+		t.Fatalf("expected third ClientHello to pass, got %v", err)
+	}
+	if len(cache.entries) > 2 {
+		t.Fatalf("expected replay cache bounded to 2, got %d", len(cache.entries))
+	}
+
+	// Advance clock past TTL and verify re-use is allowed after expiration
+	now = now.Add(61 * time.Second)
+	if _, err := VerifyClientHelloWithReplay(ch3, secret, cache); err != nil {
+		t.Fatalf("expected ClientHello after TTL expiry to pass, got %v", err)
 	}
 }

@@ -9,7 +9,7 @@ object LogFormatter {
 
     private val goLogPrefixRegex = Regex("""^\d{4}/\d{2}/\d{2}\s+(\d{2}:\d{2}:\d{2})\s+(.*)$""")
     private val localSocketRegex = Regex("""\[127\.0\.0\.1:\d+\]\s*""")
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private val timeFormat = ThreadLocal.withInitial { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     private val readyOnRegex = Regex("""(?:Ready on|Запуск ядра:)\s*([^\s]+)""")
     private val sniRegex = Regex("""SNI:\s*([^\s)]+)""")
@@ -18,9 +18,28 @@ object LogFormatter {
     private val viaDomainRegex = Regex("""via\s+([^\s]+)""")
     private val cfWorkerRegex = Regex("""CF Worker\s+([^\s]+)\s+for DC(\d+)""")
 
+    private const val MAX_LOG_KEYS = 256
+
+    @Volatile
     private var lastStartupTime = 0L
     private val lastChatLogTime = ConcurrentHashMap<String, Long>()
     private val lastMediaLogTime = ConcurrentHashMap<String, Long>()
+
+    private fun recordThrottleTimestamp(map: ConcurrentHashMap<String, Long>, key: String, now: Long, windowMs: Long): Boolean {
+        val last = map[key] ?: 0L
+        if (now - last < windowMs) {
+            return false
+        }
+        if (map.size >= MAX_LOG_KEYS) {
+            val cutoff = now - windowMs
+            map.entries.removeIf { it.value < cutoff }
+            if (map.size >= MAX_LOG_KEYS) {
+                map.clear()
+            }
+        }
+        map[key] = now
+        return true
+    }
 
     fun reset() {
         lastStartupTime = 0L
@@ -53,7 +72,7 @@ object LogFormatter {
         }
 
         // 5. Extract timestamp (always use local device time for consistency)
-        val timeStr = timeFormat.format(Date())
+        val timeStr = timeFormat.get()?.format(Date()) ?: "--:--:--"
         var content = trimmed
 
         val match = goLogPrefixRegex.find(trimmed)
@@ -93,6 +112,17 @@ object LogFormatter {
                 "[Инфо] Загружено $count резервных зеркал Cloudflare"
             }
 
+            content.contains("system CA certificates") -> {
+                val countMatch = digitsRegex.find(content)
+                val count = countMatch?.groupValues?.get(1) ?: "0"
+                "[Инфо] Загружено $count системных CA-сертификатов"
+            }
+
+            content.contains("Failover DC") -> {
+                val detail = content.substringAfter("Failover ").trim()
+                "[Внимание] Переключение шлюза: $detail"
+            }
+
             // Successful Telegram chat connections (rate-limited to 1 per 30s per DC/domain)
             content.contains("Connected DC") && content.contains("(chat)") -> {
                 val dcMatch = connectedDcRegex.find(content)
@@ -101,11 +131,9 @@ object LogFormatter {
                 val domain = domainMatch?.groupValues?.get(1) ?: "шлюз"
                 val key = "$dc:$domain"
                 val now = System.currentTimeMillis()
-                val last = lastChatLogTime[key] ?: 0L
-                if (now - last < 30_000L) {
+                if (!recordThrottleTimestamp(lastChatLogTime, key, now, 30_000L)) {
                     return null
                 }
-                lastChatLogTime[key] = now
                 "[Инфо] DC$dc (сообщения) подключен к $domain"
             }
 
@@ -117,11 +145,9 @@ object LogFormatter {
                 val domain = domainMatch?.groupValues?.get(1) ?: "шлюз"
                 val key = "$dc:$domain"
                 val now = System.currentTimeMillis()
-                val last = lastMediaLogTime[key] ?: 0L
-                if (now - last < 60_000L) {
+                if (!recordThrottleTimestamp(lastMediaLogTime, key, now, 60_000L)) {
                     return null
                 }
-                lastMediaLogTime[key] = now
                 "[Инфо] DC$dc (медиа) подключен к $domain"
             }
 
@@ -131,15 +157,17 @@ object LogFormatter {
                 val dc = workerMatch?.groupValues?.get(2) ?: ""
                 val key = "$dc:$worker"
                 val now = System.currentTimeMillis()
-                val last = lastChatLogTime[key] ?: 0L
-                if (now - last < 30_000L) {
+                if (!recordThrottleTimestamp(lastChatLogTime, key, now, 30_000L)) {
                     return null
                 }
-                lastChatLogTime[key] = now
                 "[Инфо] DC$dc подключен через Cloudflare Worker $worker"
             }
 
             // Warnings & Errors
+            content.contains("Fake TLS replay detected") -> {
+                "[Внимание] Повтор Fake TLS ClientHello отклонён (защита от пробинга)"
+            }
+
             content.contains("Fake TLS verify failed") || content.contains("secret mismatch") -> {
                 "[Внимание] Несовпадение ключа Fake TLS (клиент Telegram использует старый ключ)"
             }

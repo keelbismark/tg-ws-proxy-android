@@ -17,8 +17,12 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
+
+      - name: Vet Core
+        working-directory: core
+        run: go vet ./...
 
       - name: Run Core Tests
         working-directory: core
@@ -41,6 +45,10 @@ jobs:
 
       - name: Make Gradlew executable
         run: chmod +x android/gradlew
+
+      - name: Run Android Unit Tests
+        working-directory: android
+        run: ./gradlew testDebugUnitTest --stacktrace
 
       - name: Build Debug APK
         working-directory: android

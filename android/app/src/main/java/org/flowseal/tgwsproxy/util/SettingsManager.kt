@@ -188,11 +188,39 @@ object SettingsManager {
         }
     }
 
-    private fun isValidDomain(domain: String): Boolean {
-        if (domain.length < 4 || domain.length > 253) return false
-        val parts = domain.split(".")
+    internal fun isValidDomain(domain: String): Boolean {
+        val trimmed = domain.trim()
+        if (trimmed.length < 4 || trimmed.length > 253) return false
+        val parts = trimmed.split(".")
         if (parts.size < 2) return false
-        return parts.all { it.isNotBlank() && it.all { ch -> ch.isLetterOrDigit() || ch == '-' } }
+        return parts.all { part ->
+            part.isNotEmpty() &&
+                !part.startsWith('-') &&
+                !part.endsWith('-') &&
+                part.all { ch -> ch.isLetterOrDigit() || ch == '-' }
+        }
+    }
+
+    internal fun parsePort(raw: String): Int? {
+        val port = raw.trim().toIntOrNull() ?: return null
+        return if (port in 1..65535) port else null
+    }
+
+    internal fun isValidSecret(secret: String): Boolean {
+        val clean = secret.trim().lowercase()
+        if (clean.isEmpty() || !clean.all { it in '0'..'9' || it in 'a'..'f' }) return false
+        return when {
+            clean.length == 32 -> true
+            clean.startsWith("dd") && clean.length == 34 -> true
+            clean.startsWith("ee") && clean.length >= 34 && clean.length % 2 == 0 -> true
+            else -> false
+        }
+    }
+
+    fun buildTelegramProxyUri(port: Int, secret: String, host: String = "127.0.0.1"): String {
+        val safeHost = host.ifBlank { "127.0.0.1" }
+        val safePort = if (port in 1..65535) port else DEFAULT_PORT
+        return "tg://proxy?server=$safeHost&port=$safePort&secret=${secret.trim()}"
     }
 
     fun resetToDefaults(context: Context) {

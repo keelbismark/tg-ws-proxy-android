@@ -11,8 +11,8 @@ android {
         applicationId = "org.flowseal.tgwsproxy"
         minSdk = 24
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.2.0"
+        versionCode = 14
+        versionName = "1.3.0"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a", "x86_64"))

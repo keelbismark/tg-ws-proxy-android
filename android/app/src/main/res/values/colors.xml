@@ -1,12 +1,30 @@
 <resources>
-    <color name="primary">#2AABEE</color>
-    <color name="primary_dark">#229ED9</color>
-    <color name="accent">#00C853</color>
-    <color name="bg_dark">#0E1621</color>
-    <color name="surface_dark">#17212B</color>
-    <color name="surface_card">#242F3D</color>
-    <color name="text_primary">#FFFFFF</color>
-    <color name="text_secondary">#8E9BA8</color>
-    <color name="status_active">#00E676</color>
-    <color name="status_inactive">#FF5252</color>
+    <color name="primary">#7EB4FF</color>
+    <color name="primary_dark">#9CC6FF</color>
+    <color name="accent">#5BD18F</color>
+    <color name="accent_subtle">#162336</color>
+    <color name="accent_on_primary">#0B0D10</color>
+
+    <color name="bg_dark">#0E1014</color>
+    <color name="surface_chrome">#0B0D10</color>
+    <color name="surface_stage">#13161C</color>
+    <color name="surface_dark">#151920</color>
+    <color name="surface_elevated">#1C212A</color>
+    <color name="surface_sunken">#0A0C0F</color>
+    <color name="surface_card">#212730</color>
+    <color name="row_line">#181D24</color>
+    <color name="line_strong">#363F4E</color>
+
+    <color name="text_primary">#E8EDF3</color>
+    <color name="text_secondary">#A6B0BD</color>
+    <color name="text_subtle">#8A96A6</color>
+
+    <color name="status_active">#5BD18F</color>
+    <color name="status_warn">#E9B966</color>
+    <color name="status_inactive">#EF7D75</color>
+
+    <color name="stop_surface">#211718</color>
+    <color name="stop_stroke">#4D2B2D</color>
+    <color name="stage_running_top">#185BD18F</color>
+    <color name="stage_stopped_top">#0F7EB4FF</color>
 </resources>

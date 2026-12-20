@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -164,6 +165,10 @@ class MainActivity : AppCompatActivity() {
             showSmartSettingsDialog()
         }
 
+        binding.cardSettings.setOnClickListener {
+            showSmartSettingsDialog()
+        }
+
         binding.btnCopyLogs.setOnClickListener {
             try {
                 val fullText = if (logBuffer.isNotEmpty()) logBuffer.toString() else binding.tvLogs.text.toString()
@@ -218,55 +223,64 @@ class MainActivity : AppCompatActivity() {
         binding.tvDc5Ping.text = "..."
         binding.tvCfPing.text = "..."
 
-        val inactiveColor = ContextCompat.getColor(this, R.color.text_secondary)
+        val inactiveColor = ContextCompat.getColor(this, R.color.text_subtle)
         binding.tvDc2Ping.setTextColor(inactiveColor)
         binding.tvDc4Ping.setTextColor(inactiveColor)
         binding.tvDc1Ping.setTextColor(inactiveColor)
         binding.tvDc5Ping.setTextColor(inactiveColor)
         binding.tvCfPing.setTextColor(inactiveColor)
+        val idleTint = ColorStateList.valueOf(inactiveColor)
+        binding.dotDc2.backgroundTintList = idleTint
+        binding.dotDc4.backgroundTintList = idleTint
+        binding.dotDc1.backgroundTintList = idleTint
+        binding.dotDc5.backgroundTintList = idleTint
+        binding.dotCf.backgroundTintList = idleTint
 
         lifecycleScope.launch {
             val results = NetworkDiagnostics.runDiagnostics(this@MainActivity)
+            val colorOk = ContextCompat.getColor(this@MainActivity, R.color.status_active)
+            val colorWarn = ContextCompat.getColor(this@MainActivity, R.color.status_warn)
+            val colorBad = ContextCompat.getColor(this@MainActivity, R.color.status_inactive)
             var okCount = 0
             results.forEach { res ->
                 dcResultsById[res.dcId] = res
                 if (res.rttMs != null) okCount++
                 val text = if (res.rttMs != null) "${res.rttMs} мс" else "Ошибка"
                 val color = when {
-                    res.rttMs == null -> android.graphics.Color.parseColor("#E53935")
-                    res.rttMs < 100 -> android.graphics.Color.parseColor("#4CAF50")
-                    res.rttMs < 250 -> android.graphics.Color.parseColor("#8BC34A")
-                    else -> android.graphics.Color.parseColor("#FF9800")
+                    res.rttMs == null -> colorBad
+                    res.rttMs < 200 -> colorOk
+                    else -> colorWarn
                 }
+                val tint = ColorStateList.valueOf(color)
                 when (res.dcId) {
                     2 -> {
                         binding.tvDc2Ping.text = text
                         binding.tvDc2Ping.setTextColor(color)
-                        binding.dotDc2.setBackgroundColor(color)
+                        binding.dotDc2.backgroundTintList = tint
                     }
                     4 -> {
                         binding.tvDc4Ping.text = text
                         binding.tvDc4Ping.setTextColor(color)
-                        binding.dotDc4.setBackgroundColor(color)
+                        binding.dotDc4.backgroundTintList = tint
                     }
                     1 -> {
                         binding.tvDc1Ping.text = text
                         binding.tvDc1Ping.setTextColor(color)
-                        binding.dotDc1.setBackgroundColor(color)
+                        binding.dotDc1.backgroundTintList = tint
                     }
                     5 -> {
                         binding.tvDc5Ping.text = text
                         binding.tvDc5Ping.setTextColor(color)
-                        binding.dotDc5.setBackgroundColor(color)
+                        binding.dotDc5.backgroundTintList = tint
                     }
                     0 -> {
                         binding.tvCfPing.text = text
                         binding.tvCfPing.setTextColor(color)
-                        binding.dotCf.setBackgroundColor(color)
+                        binding.dotCf.backgroundTintList = tint
                     }
                 }
             }
-            binding.tvDiagnosticHint.text = "Доступно шлюзов: $okCount/${results.size}. Нажмите на строку, чтобы увидеть хост и причину ошибки."
+            binding.tvDiagnosticHint.text = "Доступно шлюзов: $okCount/${results.size}. Нажмите на строку для деталей."
             binding.btnCheckPing.isEnabled = true
         }
     }
@@ -347,11 +361,9 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             TgWsProxyService.statsFlow.collectLatest { stats ->
-                binding.tvStatsMetrics.text =
-                    "Активно: ${stats.active} | Входящий: %.2f MB | Исходящий: %.2f MB".format(
-                        stats.downMb,
-                        stats.upMb
-                    )
+                binding.tvMetricActive.text = stats.active.toString()
+                binding.tvMetricDown.text = String.format(java.util.Locale.US, "%.2f MB", stats.downMb)
+                binding.tvMetricUp.text = String.format(java.util.Locale.US, "%.2f MB", stats.upMb)
             }
         }
 
@@ -385,43 +397,44 @@ class MainActivity : AppCompatActivity() {
         val port = SettingsManager.getPort(this)
 
         if (running) {
-            binding.viewStatusDot.setBackgroundColor(ContextCompat.getColor(this, R.color.status_active))
+            val activeColor = ContextCompat.getColor(this, R.color.status_active)
+            val stopTextColor = ContextCompat.getColor(this, R.color.status_inactive)
+            binding.cardStatusInner.setBackgroundResource(R.drawable.bg_stage_running)
+            binding.viewStatusDot.backgroundTintList = ColorStateList.valueOf(activeColor)
             binding.tvStatusTitle.text = getString(R.string.status_running, port.toString())
+
             binding.btnToggleProxy.text = getString(R.string.btn_stop)
             binding.btnToggleProxy.setIconResource(R.drawable.ic_stop)
-            binding.btnToggleProxy.backgroundTintList = ContextCompat.getColorStateList(this, R.color.status_inactive)
-
-            binding.dotLocalProxy.setBackgroundColor(android.graphics.Color.parseColor("#4CAF50"))
-            binding.tvLocalProxyStatus.text = "Активен"
-            binding.tvLocalProxyStatus.setTextColor(android.graphics.Color.parseColor("#4CAF50"))
-            binding.tvDiagnosticHint.text = "Прокси активен на 127.0.0.1:$port. Трафик Telegram защищён и направлен через веб-шлюзы."
-            binding.tvDiagnosticHint.setTextColor(android.graphics.Color.parseColor("#8BC34A"))
+            binding.btnToggleProxy.backgroundTintList = ContextCompat.getColorStateList(this, R.color.stop_surface)
+            binding.btnToggleProxy.setTextColor(stopTextColor)
+            binding.btnToggleProxy.iconTint = ColorStateList.valueOf(stopTextColor)
+            binding.btnToggleProxy.strokeColor = ContextCompat.getColorStateList(this, R.color.stop_stroke)
+            binding.btnToggleProxy.strokeWidth = resources.displayMetrics.density.toInt().coerceAtLeast(1)
         } else {
-            binding.viewStatusDot.setBackgroundColor(ContextCompat.getColor(this, R.color.status_inactive))
+            val stoppedColor = ContextCompat.getColor(this, R.color.text_subtle)
+            val onPrimary = ContextCompat.getColor(this, R.color.accent_on_primary)
+            binding.cardStatusInner.setBackgroundResource(R.drawable.bg_stage_stopped)
+            binding.viewStatusDot.backgroundTintList = ColorStateList.valueOf(stoppedColor)
             binding.tvStatusTitle.text = getString(R.string.status_stopped)
+
             binding.btnToggleProxy.text = getString(R.string.btn_start)
             binding.btnToggleProxy.setIconResource(R.drawable.ic_play)
             binding.btnToggleProxy.backgroundTintList = ContextCompat.getColorStateList(this, R.color.primary)
-
-            binding.dotLocalProxy.setBackgroundColor(ContextCompat.getColor(this, R.color.status_inactive))
-            binding.tvLocalProxyStatus.text = "Остановлен"
-            binding.tvLocalProxyStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            binding.tvDiagnosticHint.text = "Шлюзы на связи. Для работы Telegram запустите прокси кнопкой выше."
-            binding.tvDiagnosticHint.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            binding.btnToggleProxy.setTextColor(onPrimary)
+            binding.btnToggleProxy.iconTint = ColorStateList.valueOf(onPrimary)
+            binding.btnToggleProxy.strokeWidth = 0
         }
-        binding.tvLocalProxyTitle.text = "Локальный мост (127.0.0.1:$port)"
     }
 
     private fun updateSettingsSummary() {
         val currentDomain = SettingsManager.getDomain(this)
         val preset = SettingsManager.PRESET_DOMAINS.find { it.first == currentDomain }
-        val presetName = preset?.second ?: "Пользовательский"
+        val presetName = preset?.second ?: "Свой"
         val port = SettingsManager.getPort(this)
-        val cfStatus = if (SettingsManager.isCloudflareFallback(this)) "включен" else "выключен"
+        val cfStatus = if (SettingsManager.isCloudflareFallback(this)) "включён" else "выключен"
 
-        binding.tvSettingsSummaryDomain.text = "Маскировка (SNI): $currentDomain ($presetName)"
-        binding.tvSettingsSummaryPort.text = "Порт: $port • Cloudflare Fallback: $cfStatus"
-        binding.tvLocalProxyTitle.text = "Локальный мост (127.0.0.1:$port)"
+        binding.tvSettingsSummaryDomain.text = "Маскировка: $currentDomain · $presetName"
+        binding.tvSettingsSummaryPort.text = "Порт $port · Резерв Cloudflare $cfStatus"
     }
 
     private fun showSmartSettingsDialog() {
@@ -565,6 +578,8 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
 
+        dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+        dialog.behavior.skipCollapsed = true
         dialog.show()
     }
 

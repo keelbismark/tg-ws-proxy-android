@@ -1,20 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="280" viewBox="0 0 880 280" role="img" aria-labelledby="title desc">
   <title id="title">TG WS Proxy for Android</title>
   <desc id="desc">A native Telegram proxy client. Kotlin interface, Go network core.</desc>
-  <rect width="880" height="280" fill="#0E1721"/>
-  <path d="M36 32H844M36 248H844" stroke="#293B4B"/>
-  <path d="M36 32H92" stroke="#6AB3DC" stroke-width="3"/>
-  <text x="34" y="116" font-size="64" font-weight="600" letter-spacing="-2" fill="#F1F5F8" font-family="Arial, Helvetica, sans-serif">TG WS Proxy</text>
-  <text x="37" y="174" font-size="36" fill="#6AB3DC" font-family="Georgia, 'Times New Roman', serif" font-style="italic">for Android</text>
-  <text x="38" y="225" fill="#A5B8C7" font-family="Arial, Helvetica, sans-serif" font-size="18">Kotlin interface. Go core.</text>
-  <g fill="none" stroke="#293B4B">
+  <rect width="880" height="280" fill="#0E1014"/>
+  <path d="M36 32H844M36 248H844" stroke="#212730"/>
+  <path d="M36 32H92" stroke="#7EB4FF" stroke-width="3"/>
+  <text x="34" y="116" font-size="64" font-weight="600" letter-spacing="-2" fill="#E8EDF3" font-family="Arial, Helvetica, sans-serif">TG WS Proxy</text>
+  <text x="37" y="174" font-size="36" fill="#7EB4FF" font-family="Georgia, 'Times New Roman', serif" font-style="italic">for Android</text>
+  <text x="38" y="225" fill="#A6B0BD" font-family="Arial, Helvetica, sans-serif" font-size="18">Kotlin interface. Go core.</text>
+  <g fill="none" stroke="#212730">
     <path d="M605 74H831M605 118H831M605 162H831M605 206H831"/>
     <path d="M638 58V222M702 58V222M766 58V222"/>
     <rect x="649" y="58" width="106" height="164" rx="15"/>
     <path d="M687 73H717M690 207H714"/>
   </g>
-  <path d="M597 184H626L649 161H686L718 129H755L784 100H834" fill="none" stroke="#6AB3DC" stroke-width="2.5"/>
-  <g fill="#0E1721" stroke="#6AB3DC" stroke-width="2">
+  <path d="M597 184H626L649 161H686L718 129H755L784 100H834" fill="none" stroke="#7EB4FF" stroke-width="2.5"/>
+  <g fill="#0E1014" stroke="#7EB4FF" stroke-width="2">
     <circle cx="597" cy="184" r="4"/>
     <circle cx="702" cy="145" r="4"/>
     <circle cx="834" cy="100" r="4"/>

@@ -54,10 +54,11 @@
     <com.google.android.material.card.MaterialCardView
         android:layout_width="match_parent"
         android:layout_height="320dp"
-        app:cardBackgroundColor="@color/bg_dark"
-        app:cardCornerRadius="12dp"
-        app:strokeWidth="1dp"
-        app:strokeColor="@color/surface_card">
+        app:cardBackgroundColor="@color/surface_sunken"
+        app:cardCornerRadius="6dp"
+        app:cardElevation="0dp"
+        app:strokeColor="@color/surface_card"
+        app:strokeWidth="1dp">
 
         <ScrollView
             android:id="@+id/scrollSheetLogs"
